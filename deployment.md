@@ -142,6 +142,11 @@ Current repository-level GitHub Actions secrets:
 
 - `SMOKESHOW_AUTH_KEY`
 
+Secrets of the `production` environment, used only by the deployment workflow:
+
+- `FLY_API_TOKEN_BACKEND`
+- `FLY_API_TOKEN_FRONTEND`
+
 `GITHUB_TOKEN` is provided automatically by GitHub Actions.
 
 ## Generate secret keys
@@ -154,10 +159,99 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"
 
 ## Continuous Deployment (CD)
 
-Deployments are managed by the hosting platform configuration in the Fly apps defined by the `fly.*.toml` files.
+[deploy.yml](./.github/workflows/deploy.yml) releases `main` to Fly.io. **Merging a change to the backend, frontend or shared packages is a production release**, including Dependabot pull requests. Merges that change only other files, such as documentation, do not start it.
 
-### GitHub Actions and CD
+1. Wait for the required checks of the commit. A failed or missing check stops the release.
+2. Deploy the backend, including its migrations, and check `https://api.kiizama.com/api/v1/health-check/`.
+3. Deploy the frontend and check `https://www.kiizama.com/` and `https://app.kiizama.com/login`.
 
-There are no GitHub Actions deployment workflows in this repository right now.
+Both apps are always deployed, one release at a time. If a newer run is waiting, the older one stops and the newer one deploys everything.
 
-GitHub Actions are currently used for CI, testing, labeling, conflict detection, and coverage reporting.
+If the required checks of `main` change, update `REQUIRED_CHECKS` in [deploy-production.sh](./scripts/deploy-production.sh).
+
+### One-time setup
+
+Do this once per environment, before merging the workflow. Never paste the tokens in chats, issues or screenshots.
+
+**1. Turn off Fly's own GitHub deployments.** Otherwise each merge can be deployed twice. For [kiizama-backend](https://fly.io/apps/kiizama-backend) and [kiizama-frontend](https://fly.io/apps/kiizama-frontend):
+
+1. In the app's left menu, open **Settings**.
+2. Under **GitHub repository**, confirm that **Deploy on push** is off. If it is on, turn it off and select **Save**.
+
+The repository can stay linked; **Unlink** is optional. Do not use **Deploy app** on the Overview page, because it can start a deployment.
+
+**2. Create one deploy token per app.** Each token can only manage its own app and expires after one year. Copy each full value, including the `FlyV1` prefix:
+
+```bash
+fly tokens create deploy -a kiizama-backend --name github-actions --expiry 8760h
+```
+
+```bash
+fly tokens create deploy -a kiizama-frontend --name github-actions --expiry 8760h
+```
+
+**3. Save the tokens in GitHub.** Open the repository's **Settings > Environments > production** (create the environment if it does not exist). Under **Environment secrets**, select **Add environment secret** for each one:
+
+| Name | Value |
+| --- | --- |
+| `FLY_API_TOKEN_BACKEND` | Token of `kiizama-backend` |
+| `FLY_API_TOKEN_FRONTEND` | Token of `kiizama-frontend` |
+
+Use environment secrets, not repository secrets: only jobs that run in `production` can read them.
+
+**4. Allow only `main` to deploy.** On the same page, under **Deployment branches and tags**:
+
+1. Change **No restriction** to **Selected branches and tags**.
+2. Select **Add deployment branch or tag rule**.
+3. Choose **Branch** as the ref type, enter `main` as the name pattern, and select **Add rule**.
+
+The page must show **1 branch and 0 tags allowed**, with `main` as the only rule.
+
+**5. Confirm the tokens.** Each app must list a `github-actions` token that is not revoked:
+
+```bash
+fly tokens list -a kiizama-backend
+```
+
+```bash
+fly tokens list -a kiizama-frontend
+```
+
+### Renew the tokens
+
+An expired token makes the release fail without affecting the version in production. Before the date shown in `fly tokens list`, create a new token, replace the value of its environment secret, launch a release to confirm it works, and revoke the old one with `fly tokens revoke <id>`.
+
+### Launch or retry a release
+
+In GitHub, open **Actions > Deploy Production > Run workflow** and keep the `main` branch selected.
+
+### When a release fails
+
+This repository and its Actions logs are public, so the workflow never prints the Fly output. Read it privately:
+
+```bash
+fly logs -a kiizama-backend
+```
+
+If the image fails to build, there is nothing in `fly logs`; run the manual command of that app to see the error.
+
+- Migration or backend failure: the frontend is not deployed.
+- Frontend failure: the new backend stays in production. Fix the cause and launch the workflow again.
+
+### Roll back
+
+Revert the change through a pull request; its merge deploys the reverted version. In an emergency, find the previous image and deploy it from your computer:
+
+```bash
+fly releases -a kiizama-backend --image
+```
+
+```bash
+fly deploy . --config fly.backend.toml --image <previous image>
+```
+
+Migrations are not reverted. Check that the previous version works with the current database before rolling back.
+
+### Manual deployment
+
+The `fly deploy` commands in the Fly.io section above still work and do not depend on GitHub Actions. They do not wait for the checks, so use them only when the workflow is unavailable.
