@@ -2,6 +2,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from kiizama_scrape_core.ig_scraper_v2.analysis import (
+    IG_ANALYSIS_MODEL,
+    IG_ANALYSIS_REASONING,
+)
+
 from .openai_ig_catalogs import IG_CATEGORY_LABELS, IG_ROLE_LABELS
 from .openai_system_prompts import (
     SYSTEM_PROMPT_IG_OPENAI_REQUEST,
@@ -12,7 +17,8 @@ from .templates import OpenAIRequestTemplate
 
 IG_OPENAI_REQUEST = OpenAIRequestTemplate(
     system_prompt=SYSTEM_PROMPT_IG_OPENAI_REQUEST,
-    model="gpt-5.4-nano-2026-03-17",
+    model=IG_ANALYSIS_MODEL,
+    reasoning=dict(IG_ANALYSIS_REASONING),
     text={
         "format": {
             "type": "json_schema",

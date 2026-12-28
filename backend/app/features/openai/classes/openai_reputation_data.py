@@ -98,13 +98,14 @@ def _normalize_string_list(value: Any) -> list[str]:
 class ReputationInfluencerMetricsInput:
     total_posts: int = 0
     total_comments: int = 0
-    total_likes: int = 0
-    avg_engagement_rate: float = 0.0
+    # None when the creator hides the likes of every analyzed post.
+    total_likes: int | None = 0
+    avg_engagement_rate: float | None = 0.0
     hashtags_per_post: float = 0.0
     mentions_per_post: float = 0.0
     total_reels: int = 0
     total_plays: int = 0
-    overall_post_engagement_rate: float = 0.0
+    overall_post_engagement_rate: float | None = 0.0
     reel_engagement_rate_on_plays: float = 0.0
     reels_metrics_status: ReelsMetricsStatus = "unavailable"
 
@@ -122,18 +123,25 @@ class ReputationInfluencerMetricsInput:
             payload,
             error_message="Unsupported payload type for influencer metrics",
         )
+        total_likes = raw_payload.get("total_likes", 0)
+        avg_engagement_rate = raw_payload.get("avg_engagement_rate", 0.0)
+        overall_post_engagement_rate = raw_payload.get(
+            "overall_post_engagement_rate", 0.0
+        )
         return cls(
             total_posts=_safe_int(raw_payload.get("total_posts")),
             total_comments=_safe_int(raw_payload.get("total_comments")),
-            total_likes=_safe_int(raw_payload.get("total_likes")),
-            avg_engagement_rate=_safe_float(raw_payload.get("avg_engagement_rate")),
+            total_likes=_safe_int(total_likes) if total_likes is not None else None,
+            avg_engagement_rate=_safe_float(avg_engagement_rate)
+            if avg_engagement_rate is not None
+            else None,
             hashtags_per_post=_safe_float(raw_payload.get("hashtags_per_post")),
             mentions_per_post=_safe_float(raw_payload.get("mentions_per_post")),
             total_reels=_safe_int(raw_payload.get("total_reels")),
             total_plays=_safe_int(raw_payload.get("total_plays")),
-            overall_post_engagement_rate=_safe_float(
-                raw_payload.get("overall_post_engagement_rate")
-            ),
+            overall_post_engagement_rate=_safe_float(overall_post_engagement_rate)
+            if overall_post_engagement_rate is not None
+            else None,
             reel_engagement_rate_on_plays=_safe_float(
                 raw_payload.get("reel_engagement_rate_on_plays")
             ),

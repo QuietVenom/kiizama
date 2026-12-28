@@ -4,14 +4,31 @@ import logging
 from typing import Any
 
 from apify_client import ApifyClientAsync
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from apify_client.errors import ApifyApiError
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+)
 
 from .metrics import calculate_metrics_from_scrape
 from .schemas import InstagramBatchScrapeRequest, InstagramBatchScrapeResponse
+from .service import NOT_FOUND_ERROR
 
 APIFY_INSTAGRAM_PROFILE_SCRAPER_ACTOR_ID = "apify/instagram-profile-scraper"
 APIFY_MAX_USERNAMES = 10
-NOT_FOUND_ERROR = "Instagram username does not exist"
+# One initial run plus one more with only the usernames it left unresolved.
+APIFY_MAX_RUNS_PER_BATCH = 2
+APIFY_RUN_TIMEOUT_SECONDS = 120
+# Slightly longer than the run, in case Apify never reports a final status.
+APIFY_RUN_WAIT_SECONDS = 150
+APIFY_NOT_FOUND_ITEM_ERROR = "not_found"
+UNRESOLVED_ERROR = "Instagram profile could not be retrieved"
+_APIFY_FINAL_STATUSES = frozenset({"SUCCEEDED", "FAILED", "TIMED-OUT", "ABORTED"})
+_APIFY_TEMPORARY_CLIENT_ERRORS = frozenset({408, 429})
 _APIFY_MEDIA_TYPE_MAP = {
     "Image": 1,
     "Video": 2,
@@ -54,6 +71,12 @@ class ApifyInstagramLatestPost(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
+    @field_validator("likes_count")
+    @classmethod
+    def hide_negative_likes(cls, value: int | None) -> int | None:
+        """Apify reports -1 when the account hides its likes."""
+        return None if value is not None and value < 0 else value
+
 
 class ApifyInstagramRelatedProfile(BaseModel):
     username: str | None = None
@@ -73,6 +96,7 @@ class ApifyInstagramRelatedProfile(BaseModel):
 class ApifyInstagramProfileItem(BaseModel):
     id: str | int | None = None
     username: str | None = None
+    error: str | None = None
     full_name: str | None = Field(
         default=None,
         validation_alias=AliasChoices("fullName", "full_name"),
@@ -136,8 +160,20 @@ class ApifyInstagramProfileItem(BaseModel):
         profile_id = str(self.id).strip()
         return profile_id or None
 
+    def has_profile_data(self) -> bool:
+        return self.normalized_id is not None and self.normalized_username is not None
+
     def is_not_found_item(self) -> bool:
-        return self.normalized_id is None or self.normalized_username is None
+        return not self.has_profile_data() and self.error == APIFY_NOT_FOUND_ITEM_ERROR
+
+
+def _is_permanent_error(exc: Exception) -> bool:
+    """Return whether repeating the request would fail for the same reason."""
+    return (
+        isinstance(exc, ApifyApiError)
+        and 400 <= exc.status_code < 500
+        and exc.status_code not in _APIFY_TEMPORARY_CLIENT_ERRORS
+    )
 
 
 class ApifyInstagramProfileScraper:
@@ -198,50 +234,73 @@ class ApifyInstagramProfileScraper:
                 "error": "No usernames provided",
             }
 
-        try:
-            return await self._run_actor()
-        except Exception as exc:
-            self.logger.exception("Apify profile scrape failed: %s", exc)
-            return {
-                "results": {
-                    username: self._build_failed_result(username, str(exc))
-                    for username in self.usernames
-                },
-                "counters": {
-                    "requested": len(self.usernames),
-                    "successful": 0,
-                    "failed": len(self.usernames),
-                    "not_found": 0,
-                },
-                "error": str(exc),
-            }
+        results: dict[str, dict[str, Any]] = {}
+        pending = self.usernames
+        error = UNRESOLVED_ERROR
 
-    async def _run_actor(self) -> dict[str, Any]:
-        actor_client = self._client.actor(self.actor_id)
-        call_result = await actor_client.call(
+        for run_number in range(1, APIFY_MAX_RUNS_PER_BATCH + 1):
+            if run_number > 1:
+                self.logger.warning(
+                    "Launching a second Apify run for %s unresolved usernames.",
+                    len(pending),
+                )
+            try:
+                items = await self._run_actor(pending)
+            except Exception as exc:
+                self.logger.exception("Apify profile scrape failed: %s", exc)
+                error = str(exc) or UNRESOLVED_ERROR
+                if _is_permanent_error(exc):
+                    break
+            else:
+                error = UNRESOLVED_ERROR
+                results.update(self._resolve_items(items))
+
+            pending = [name for name in self.usernames if name not in results]
+            if not pending:
+                break
+
+        if pending:
+            self.logger.warning(
+                "Apify left %s of %s usernames unresolved.",
+                len(pending),
+                len(self.usernames),
+            )
+        return self._build_response(results, unresolved_error=error)
+
+    async def _run_actor(self, usernames: list[str]) -> list[dict[str, Any]]:
+        """Run the actor once and return the items it produced, even if incomplete."""
+        run = await self._client.actor(self.actor_id).call(
             run_input={
-                "usernames": self.usernames,
+                "usernames": usernames,
                 "includeAboutSection": self.include_about_section,
-            }
+            },
+            timeout_secs=APIFY_RUN_TIMEOUT_SECONDS,
+            wait_secs=APIFY_RUN_WAIT_SECONDS,
         )
-        if call_result is None:
+        if run is None:
             raise RuntimeError("Actor run failed.")
 
-        dataset_id = self._resolve_dataset_id(call_result)
+        status = run.get("status")
+        if status != "SUCCEEDED":
+            self.logger.warning("Apify run ended with status %s.", status)
+        if status not in _APIFY_FINAL_STATUSES:
+            await self._abort_run(run.get("id"))
+
+        dataset_id = run.get("defaultDatasetId")
         if not dataset_id:
             raise RuntimeError("Actor run did not return a default dataset id.")
 
-        list_items_result = await self._client.dataset(dataset_id).list_items()
-        dataset_items = self._resolve_dataset_items(list_items_result)
-        return self._build_response(dataset_items)
+        return self._resolve_dataset_items(
+            await self._client.dataset(dataset_id).list_items()
+        )
 
-    @staticmethod
-    def _resolve_dataset_id(call_result: Any) -> str | None:
-        if isinstance(call_result, dict):
-            dataset_id = call_result.get("defaultDatasetId")
-        else:
-            dataset_id = getattr(call_result, "default_dataset_id", None)
-        return dataset_id if isinstance(dataset_id, str) and dataset_id else None
+    async def _abort_run(self, run_id: str | None) -> None:
+        if not run_id:
+            return
+        try:
+            await self._client.run(run_id).abort()
+        except Exception as exc:
+            self.logger.warning("Could not abort the Apify run: %s", exc)
 
     @staticmethod
     def _resolve_dataset_items(list_items_result: Any) -> list[dict[str, Any]]:
@@ -251,32 +310,51 @@ class ApifyInstagramProfileScraper:
             items = getattr(list_items_result, "items", [])
         return [item for item in items if isinstance(item, dict)]
 
-    def _build_response(self, dataset_items: list[dict[str, Any]]) -> dict[str, Any]:
+    def _resolve_items(
+        self, dataset_items: list[dict[str, Any]]
+    ) -> dict[str, dict[str, Any]]:
+        """Return only the usernames with a definitive outcome."""
         results: dict[str, dict[str, Any]] = {}
 
         for item in dataset_items:
-            profile_item = ApifyInstagramProfileItem.model_validate(item)
-            normalized_username = profile_item.normalized_username
-            if normalized_username is None:
-                continue
-
-            if normalized_username not in self.usernames:
-                continue
-
-            if profile_item.is_not_found_item():
-                results[normalized_username] = self._build_failed_result(
-                    normalized_username,
-                    NOT_FOUND_ERROR,
+            try:
+                profile_item = ApifyInstagramProfileItem.model_validate(item)
+            except ValidationError as exc:
+                self.logger.warning(
+                    "Ignoring an Apify item with %s invalid fields.", exc.error_count()
                 )
                 continue
 
-            results[normalized_username] = self._build_success_result(profile_item)
+            username = profile_item.normalized_username
+            if username is None or username not in self.usernames:
+                self.logger.warning(
+                    "Ignoring an Apify item for an unrequested username (error=%s).",
+                    profile_item.error,
+                )
+            elif profile_item.has_profile_data():
+                results[username] = self._build_success_result(profile_item)
+            elif profile_item.is_not_found_item():
+                results.setdefault(
+                    username, self._build_failed_result(username, NOT_FOUND_ERROR)
+                )
+            else:
+                self.logger.warning(
+                    "Apify item without profile data (error=%s).", profile_item.error
+                )
 
-        not_found_usernames = [
-            username for username in self.usernames if username not in results
-        ]
-        for username in not_found_usernames:
-            results[username] = self._build_failed_result(username, NOT_FOUND_ERROR)
+        return results
+
+    def _build_response(
+        self,
+        resolved: dict[str, dict[str, Any]],
+        *,
+        unresolved_error: str = UNRESOLVED_ERROR,
+    ) -> dict[str, Any]:
+        results = {
+            username: resolved.get(username)
+            or self._build_failed_result(username, unresolved_error)
+            for username in self.usernames
+        }
 
         successful_count = sum(
             1 for result in results.values() if result.get("success") is True
@@ -296,7 +374,8 @@ class ApifyInstagramProfileScraper:
                 "failed": failed_count,
                 "not_found": not_found_count,
             },
-            "error": None,
+            # A batch error discards every result, so it is only for empty batches.
+            "error": None if resolved else unresolved_error,
         }
 
     def _build_success_result(self, item: ApifyInstagramProfileItem) -> dict[str, Any]:

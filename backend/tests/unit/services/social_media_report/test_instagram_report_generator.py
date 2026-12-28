@@ -1,4 +1,7 @@
+import re
 from typing import Any
+
+import pytest
 
 from app.features.social_media_report.service import TEMPLATES_DIR
 from app.features.social_media_report.types.instagram_report_generator import (
@@ -115,3 +118,44 @@ def test_social_media_report_without_pricing_tier_explains_unavailability() -> N
     html = generator.generate_html(data)
 
     assert "Sin estimación automática" in html
+
+
+def _report_cells(posts: list[dict[str, Any]]) -> tuple[dict[str, str], list[str]]:
+    """Return the KPI values by label and the cells of the posts table."""
+    generator = InstagramReportGenerator(template_path=str(TEMPLATES_DIR))
+    data = _build_report_data(reels=[])
+    data["scrape"]["posts"] = posts
+    html = generator.generate_html(data)
+    kpis = dict(re.findall(r"<tr><td>([^<]+)</td><td><b>([^<]+)</b></td></tr>", html))
+    posts_table = html[html.index("Posts recientes") :]
+    return kpis, re.findall(r"<td>([^<]*)</td>", posts_table)
+
+
+@pytest.mark.parametrize("hidden", [None, -1])
+def test_social_media_report_shows_all_hidden_likes_as_not_available(
+    hidden: int | None,
+) -> None:
+    kpis, cells = _report_cells(
+        [{"code": "POST1", "like_count": hidden, "comment_count": 12}]
+    )
+
+    assert kpis["Likes totales (posts)"] == "NA"
+    assert kpis["ER promedio por post (sobre followers)"] == "NA"
+    assert kpis["Comentarios totales (posts)"] == "12"
+    assert cells[:4] == ["NA", "12", "NA", "NA"]
+
+
+def test_social_media_report_uses_only_posts_with_visible_likes() -> None:
+    kpis, cells = _report_cells(
+        [
+            {"code": "POST1", "like_count": 108, "comment_count": 12},
+            {"code": "POST2", "like_count": -1, "comment_count": 30},
+            {"code": "POST3", "like_count": 0, "comment_count": 0},
+        ]
+    )
+
+    assert kpis["Likes totales (posts)"] == "108"
+    assert kpis["Comentarios totales (posts)"] == "42"
+    assert kpis["ER promedio por post (sobre followers)"] == "5.00%"
+    assert cells[:4] == ["108", "12", "120", "10.00%"]
+    assert cells.count("NA") == 3

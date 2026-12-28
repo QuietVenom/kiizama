@@ -174,3 +174,35 @@ def test_creator_strategy_keeps_powered_by_inside_report_wrapper() -> None:
     powered_by_position = html.index('<div class="powered-by">')
 
     assert html[powered_by_position:].count("</div>") == 3
+
+
+def test_reputation_reports_show_hidden_like_metrics_as_not_available() -> None:
+    like_metrics = {
+        "total_likes": None,
+        "avg_engagement_rate": None,
+        "overall_post_engagement_rate": None,
+    }
+
+    campaign_html = ReputationCampaignStrategyReportGenerator(
+        template_path=str(TEMPLATES_DIR)
+    ).generate_html(
+        {
+            "brand_name": "Kiizama",
+            "influencer_profiles_directory": [
+                {
+                    "username": "kimiish",
+                    "metrics": like_metrics | {"total_comments": 12},
+                }
+            ],
+        }
+    )
+    creator_html = ReputationCreatorStrategyReportGenerator(
+        template_path=str(TEMPLATES_DIR)
+    ).generate_html({"creator_username": "kimiish", "current_metrics": like_metrics})
+
+    for label in ("Total likes", "Avg engagement rate", "Overall post engagement rate"):
+        assert f"<b>NA</b><span>{label}</span>" in campaign_html
+    assert "<b>12</b><span>Total comments</span>" in campaign_html
+    creator_rows = "".join(creator_html.split())
+    for key in like_metrics:
+        assert f"<td>{key}</td><td>NA</td>" in creator_rows

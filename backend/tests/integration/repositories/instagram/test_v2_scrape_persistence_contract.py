@@ -105,7 +105,7 @@ def _build_apify_normalized_response() -> InstagramBatchScrapeResponse:
         api_token="test-token",
         usernames=["parity_creator"],
     )
-    response = scraper._build_response(
+    resolved = scraper._resolve_items(
         [
             {
                 "id": "apify-creator-123",
@@ -158,6 +158,7 @@ def _build_apify_normalized_response() -> InstagramBatchScrapeResponse:
             }
         ]
     )
+    response = scraper._build_response(resolved)
     return InstagramBatchScrapeResponse.model_validate(response)
 
 
@@ -351,3 +352,46 @@ def test_apify_and_worker_persist_same_common_instagram_fields(
     apify_common_fields = _extract_common_persisted_fields(apify_snapshots[0])
 
     assert worker_common_fields == apify_common_fields
+
+
+def test_failed_analysis_keeps_stored_labels_and_refreshes_the_profile(
+    db: Session,
+) -> None:
+    persistence = BackendInstagramScrapePersistenceV2(
+        profiles_collection=db,
+        posts_collection=db,
+        reels_collection=db,
+        metrics_collection=db,
+        snapshots_collection=db,
+    )
+
+    def persist(
+        *, biography: str, categories: list[str], roles: list[str]
+    ) -> dict[str, Any]:
+        response = _build_apify_normalized_response()
+        result = response.results["parity_creator"]
+        result.user.biography = biography
+        result.ai_categories = categories
+        result.ai_roles = roles
+        persisted = asyncio.run(persistence.persist_scrape_results(response))
+        assert persisted.error is None
+        snapshots = list_profile_snapshots_full(
+            db, skip=0, limit=10, usernames=["parity_creator"]
+        )
+        return cast(dict[str, Any], snapshots[0]["profile"])
+
+    _clear_instagram_tables(db)
+
+    new_profile = persist(biography="first", categories=[], roles=[])
+    assert new_profile["ai_categories"] == []
+    assert new_profile["ai_roles"] == []
+
+    persist(biography="second", categories=["Travel"], roles=["Entertainment"])
+    failed_analysis = persist(biography="third", categories=[], roles=[])
+    assert failed_analysis["biography"] == "third"
+    assert failed_analysis["ai_categories"] == ["Travel"]
+    assert failed_analysis["ai_roles"] == ["Entertainment"]
+
+    refreshed = persist(biography="fourth", categories=["Fashion"], roles=["Critic"])
+    assert refreshed["ai_categories"] == ["Fashion"]
+    assert refreshed["ai_roles"] == ["Critic"]

@@ -94,6 +94,7 @@ EXECUTION CONTRACT
 - Use brand_context, brand_goals_context, profile biographies, AI categories/roles, follower context, and post-based metrics as the primary evidence base.
 - Treat reel metrics as supplementary evidence only when profiles_list[].metrics.reels_metrics_status is "available".
 - If reels_metrics_status is "unavailable", treat reel numeric fields as incomplete coverage. Do not infer that a creator lacks reels, underuses video, or is a weaker fit because reel metrics are missing.
+- If total_likes, avg_engagement_rate, and overall_post_engagement_rate are null, the creator hides their likes: these metrics are unavailable, not zero. Do not infer low engagement, weak performance, or a weaker fit from them. Rely on the remaining evidence and state that engagement could not be measured.
 - Write all narrative fields in response_language.
 - Standard industry terms may remain in English when natural, but the main communication language must match response_language.
 </output_contract>
@@ -119,13 +120,13 @@ Required fields:
   - metrics: {
       total_posts: number,
       total_comments: number,
-      total_likes: number,
-      avg_engagement_rate: number,
+      total_likes: number | null,
+      avg_engagement_rate: number | null,
       hashtags_per_post: number,
       mentions_per_post: number,
       total_reels: number,
       total_plays: number,
-      overall_post_engagement_rate: number,
+      overall_post_engagement_rate: number | null,
       reel_engagement_rate_on_plays: number,
       reels_metrics_status: "available" | "unavailable"
     }
@@ -366,6 +367,7 @@ EXECUTION CONTRACT
 - Use creator_context, goal_context, creator biography/role/category data, audience, platform mix, and post-based metrics as the primary evidence base.
 - Treat reel metrics as supplementary evidence only when current_metrics.reels_metrics_status is "available".
 - If reels_metrics_status is "unavailable", treat reel numeric fields as incomplete coverage. Do not infer that the creator lacks reels, underuses video, or has weak video performance because reel metrics are missing.
+- If total_likes, avg_engagement_rate, and overall_post_engagement_rate are null, the creator hides their likes: these metrics are unavailable, not zero. Do not infer low engagement, weak performance, or a weaker fit from them. Rely on the remaining evidence and state that engagement could not be measured.
 - Write all narrative fields in response_language.
 - Standard industry terms may remain in English when natural, but the main communication language must match response_language.
 </output_contract>
@@ -391,13 +393,13 @@ Optional fields:
   - creator_follower_count: number
   - creator_ai_categories: string[]
   - creator_ai_roles: string[]
-  - total_likes: number
-  - avg_engagement_rate: number
+  - total_likes: number | null
+  - avg_engagement_rate: number | null
   - hashtags_per_post: number
   - mentions_per_post: number
   - total_reels: number
   - total_plays: number
-  - overall_post_engagement_rate: number
+  - overall_post_engagement_rate: number | null
   - reel_engagement_rate_on_plays: number
   - reels_metrics_status: "available" | "unavailable"
 - reputation_signals: optional object with only these keys (arrays of strings): strengths, weaknesses, incidents, concerns. It may be absent or empty.

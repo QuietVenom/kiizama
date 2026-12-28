@@ -40,6 +40,12 @@ def _coerce_list(value: Any) -> list[Any]:
     return []
 
 
+def get_visible_like_count(post: Any) -> int | None:
+    """Return the likes of a post, or None when the account hides them."""
+    likes = _get_field_value(post, "like_count")
+    return likes if isinstance(likes, int) and likes >= 0 else None
+
+
 def calculate_metrics_from_scrape(scrape: Any) -> dict[str, Any]:
     """Calculate engagement metrics from scraped Instagram payloads."""
     scrape = scrape or {}
@@ -61,6 +67,7 @@ def calculate_metrics_from_scrape(scrape: Any) -> dict[str, Any]:
     media_count = user.get("media_count", 0) if isinstance(user, dict) else 0
     media_count = media_count if isinstance(media_count, int) else 0
 
+    overall_post_engagement_rate = 0.0
     post_metrics = {
         "total_posts": len(posts),
         "total_likes": 0,
@@ -75,20 +82,21 @@ def calculate_metrics_from_scrape(scrape: Any) -> dict[str, Any]:
     if posts:
         total_likes = 0
         total_comments = 0
-        engagement_rates: list[float] = []
+        visible_likes_posts = 0
+        visible_engagement = 0
         total_hashtags = 0
         total_mentions = 0
 
         for post in posts:
-            likes = _get_field_value(post, "like_count", 0) or 0
+            likes = get_visible_like_count(post)
             comments = _get_field_value(post, "comment_count", 0) or 0
-            if isinstance(likes, int):
-                total_likes += likes
             if isinstance(comments, int):
                 total_comments += comments
-            engagement = (likes or 0) + (comments or 0)
-            if followers:
-                engagement_rates.append(engagement / followers)
+            # Without its likes, a post would understate the engagement rate.
+            if likes is not None:
+                visible_likes_posts += 1
+                total_likes += likes
+                visible_engagement += likes + comments
 
             hashtags = _coerce_list(_get_field_value(post, "usertags", []))
             if hashtags:
@@ -101,13 +109,17 @@ def calculate_metrics_from_scrape(scrape: Any) -> dict[str, Any]:
         count_posts = len(posts)
         post_metrics["total_likes"] = total_likes
         post_metrics["total_comments"] = total_comments
-        post_metrics["avg_likes"] = total_likes / count_posts if count_posts else 0.0
+        post_metrics["avg_likes"] = (
+            total_likes / visible_likes_posts if visible_likes_posts else 0.0
+        )
         post_metrics["avg_comments"] = (
             total_comments / count_posts if count_posts else 0.0
         )
-        post_metrics["avg_engagement_rate"] = (
-            sum(engagement_rates) / len(engagement_rates) if engagement_rates else 0.0
-        )
+        if followers and visible_likes_posts:
+            overall_post_engagement_rate = visible_engagement / followers
+            post_metrics["avg_engagement_rate"] = (
+                overall_post_engagement_rate / visible_likes_posts
+            )
         post_metrics["hashtags_per_post"] = (
             total_hashtags / count_posts if count_posts else 0.0
         )
@@ -149,8 +161,6 @@ def calculate_metrics_from_scrape(scrape: Any) -> dict[str, Any]:
             reel_total_comments / count_reels if count_reels else 0.0
         )
 
-    total_engagement = post_metrics["total_likes"] + post_metrics["total_comments"]
-    overall_post_engagement_rate = total_engagement / followers if followers else 0.0
     reel_total_engagement = reel_total_likes + reel_total_comments
     reel_engagement_rate_on_plays = (
         reel_total_engagement / reel_metrics["total_plays"]
@@ -175,4 +185,4 @@ def calculate_metrics_from_scrape(scrape: Any) -> dict[str, Any]:
     }
 
 
-__all__ = ["calculate_metrics_from_scrape"]
+__all__ = ["calculate_metrics_from_scrape", "get_visible_like_count"]

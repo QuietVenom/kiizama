@@ -2,7 +2,10 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from kiizama_scrape_core.ig_scraper_v2.metrics import calculate_metrics_from_scrape
+from kiizama_scrape_core.ig_scraper_v2.metrics import (
+    calculate_metrics_from_scrape,
+    get_visible_like_count,
+)
 
 from app.features.brand_intelligence.services.service_costs import (
     resolve_cost_tier_by_followers,
@@ -80,7 +83,8 @@ class InstagramReportGenerator(HtmlPdfReportGenerator):
             normalized.append(
                 {
                     "code": cls._get_field(post, "code", ""),
-                    "like_count": cls._safe_int(cls._get_field(post, "like_count")),
+                    # None when the account hides the likes of the post.
+                    "like_count": get_visible_like_count(post),
                     "comment_count": cls._safe_int(
                         cls._get_field(post, "comment_count")
                     ),

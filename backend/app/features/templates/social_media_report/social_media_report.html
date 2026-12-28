@@ -451,9 +451,14 @@
 
       {% set posts_processed = posts[:posts_processed_limit] %}
       {% set tp = posts_processed|length %}
-      {% set likes_p = posts_processed|sum(attribute='like_count', start=0) %}
+      {# Los posts con likes ocultos (None) no cuentan para likes ni engagement. #}
+      {% set visible_p = posts_processed|rejectattr('like_count', 'none')|list %}
+      {% set tv = visible_p|length %}
+      {% set likes_hidden = tp > 0 and tv == 0 %}
+      {% set likes_p = visible_p|sum(attribute='like_count', start=0) %}
       {% set comm_p = posts_processed|sum(attribute='comment_count', start=0) %}
-      {% set er_p_avg = ((likes_p + comm_p) / (profile.follower_count if profile.follower_count else 1) / (tp if tp else 1) * 100) %}
+      {% set comm_visible_p = visible_p|sum(attribute='comment_count', start=0) %}
+      {% set er_p_avg = ((likes_p + comm_visible_p) / (profile.follower_count if profile.follower_count else 1) / (tv if tv else 1) * 100) %}
 
       {% set reels_processed = reels[:reels_processed_limit] %}
       {% set tr = reels_processed|length %}
@@ -468,9 +473,9 @@
         <table>
           <tbody>
             <tr><td>Posts analizados</td><td><b>{{ tp }}</b></td></tr>
-            <tr><td>Likes totales (posts)</td><td><b>{{ '{:,}'.format(likes_p) }}</b></td></tr>
+            <tr><td>Likes totales (posts)</td><td><b>{{ '{:,}'.format(likes_p) if not likes_hidden else 'NA' }}</b></td></tr>
             <tr><td>Comentarios totales (posts)</td><td><b>{{ '{:,}'.format(comm_p) }}</b></td></tr>
-            <tr><td>ER promedio por post (sobre followers)</td><td><b>{{ '%.2f%%' % er_p_avg }}</b></td></tr>
+            <tr><td>ER promedio por post (sobre followers)</td><td><b>{{ '%.2f%%' % er_p_avg if not likes_hidden else 'NA' }}</b></td></tr>
             {% if has_reels %}
             <tr><td>Reels analizados</td><td><b>{{ tr }}</b></td></tr>
             <tr><td>Reproducciones totales (reels)</td><td><b>{{ '{:,}'.format(plays_r) }}</b></td></tr>
@@ -498,18 +503,18 @@
           </thead>
           <tbody>
             {% for p in posts_processed %}
-            {% set eng = p.like_count + p.comment_count %}
-            {% set er = (eng / (profile.follower_count if profile.follower_count else 1) * 100) %}
+            {% set eng = p.like_count + p.comment_count if p.like_count is not none else none %}
+            {% set er = (eng / (profile.follower_count if profile.follower_count else 1) * 100) if eng is not none else none %}
             <tr>
               <td>
                 <a class="link-btn" href="https://www.instagram.com/p/{{ p.code }}/" target="_blank" rel="noopener" title="{{ p.code }}" aria-label="Abrir post {{ p.code }}">
                   <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3h8v8h-2V6.41l-9.29 9.3-1.42-1.42L14.59 5H10V3Zm-6 4h4v2H6v8h8v-2h2v4H4V7Z"></path></svg>
                 </a>
               </td>
-              <td>{{ '{:,}'.format(p.like_count) }}</td>
+              <td>{{ '{:,}'.format(p.like_count) if p.like_count is not none else 'NA' }}</td>
               <td>{{ '{:,}'.format(p.comment_count) }}</td>
-              <td>{{ '{:,}'.format(eng) }}</td>
-              <td>{{ '%.2f%%' % er }}</td>
+              <td>{{ '{:,}'.format(eng) if eng is not none else 'NA' }}</td>
+              <td>{{ '%.2f%%' % er if er is not none else 'NA' }}</td>
               <td>{{ p.coauthor_producers|length if p.coauthor_producers else 0 }}</td>
               <td>{{ p.usertags|length if p.usertags else 0 }}</td>
               <td>{% if p.media_type == 2 %}Reel{% elif p.media_type == 8 %}Carrusel{% else %}Post{% endif %}</td>

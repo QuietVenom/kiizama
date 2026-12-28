@@ -10,9 +10,16 @@ from typing import Any
 
 from openai import OpenAI
 from openai.types.responses.response_text_config_param import ResponseTextConfigParam
+from openai.types.shared_params import Reasoning
 
 from .ports import InstagramProfileAnalysisService
 from .schemas import InstagramBatchScrapeResponse, InstagramPostSchema
+
+IG_ANALYSIS_MODEL = "gpt-6-luna"
+# The model reasons by default, which is slower and unnecessary for closed labels.
+IG_ANALYSIS_REASONING: Reasoning = {"effort": "none"}
+IG_ANALYSIS_TIMEOUT_SECONDS = 60.0
+IG_ANALYSIS_MAX_RETRIES = 1
 
 IG_CATEGORY_LABELS: tuple[str, ...] = (
     "Lifestyle",
@@ -232,7 +239,7 @@ class OpenAIInstagramProfileAnalysisServiceV2(InstagramProfileAnalysisService):
         self,
         *,
         api_key: str | None = None,
-        model: str = "gpt-5.4-nano-2026-03-17",
+        model: str = IG_ANALYSIS_MODEL,
     ) -> None:
         self._api_key = api_key
         self._model = model
@@ -244,7 +251,11 @@ class OpenAIInstagramProfileAnalysisServiceV2(InstagramProfileAnalysisService):
             api_key = self._api_key or os.getenv("OPENAI_API_KEY")
             if not api_key:
                 raise ValueError("OPENAI_API_KEY is required for Instagram analysis.")
-            self._client = OpenAI(api_key=api_key)
+            self._client = OpenAI(
+                api_key=api_key,
+                timeout=IG_ANALYSIS_TIMEOUT_SECONDS,
+                max_retries=IG_ANALYSIS_MAX_RETRIES,
+            )
         return self._client
 
     def _create_response_text(self, prompt: str) -> str:
@@ -255,6 +266,7 @@ class OpenAIInstagramProfileAnalysisServiceV2(InstagramProfileAnalysisService):
                 {"role": "user", "content": prompt},
             ],
             text=IG_OPENAI_REQUEST_TEXT,
+            reasoning=IG_ANALYSIS_REASONING,
         )
         return response.output_text
 
@@ -265,20 +277,22 @@ class OpenAIInstagramProfileAnalysisServiceV2(InstagramProfileAnalysisService):
         if response.error or not response.results:
             return response
 
-        usernames: list[str] = []
+        # The model answers with the username it received, so match on that value.
+        usernames: dict[str, str] = {}
         inputs: list[InstagramProfileAnalysisInput] = []
         for username, result in response.results.items():
             if not result.success:
                 continue
+            input_username = result.user.username or username
+            usernames[username] = input_username.lower()
             inputs.append(
                 InstagramProfileAnalysisInput(
-                    username=result.user.username or username,
+                    username=input_username,
                     biography=result.user.biography,
                     follower_count=result.user.follower_count,
                     posts=result.posts,
                 )
             )
-            usernames.append(username)
 
         if not inputs:
             return response
@@ -290,15 +304,20 @@ class OpenAIInstagramProfileAnalysisServiceV2(InstagramProfileAnalysisService):
             )
             text = await asyncio.to_thread(self._create_response_text, prompt)
             raw = json.loads(text)
-            results = deserialize_profile_analysis_response(raw)
-            for idx, username in enumerate(usernames):
-                if idx >= len(results):
+            analyses = {
+                analysis.username.lower(): analysis
+                for analysis in deserialize_profile_analysis_response(raw)
+            }
+            for username, input_username in usernames.items():
+                analysis = analyses.get(input_username)
+                if analysis is None:
+                    self._logger.warning("AI analysis omitted one profile.")
                     response.results[
                         username
                     ].ai_error = "AI response missing for this profile"
                     continue
-                response.results[username].ai_categories = results[idx].categories
-                response.results[username].ai_roles = results[idx].roles
+                response.results[username].ai_categories = analysis.categories
+                response.results[username].ai_roles = analysis.roles
         except Exception as exc:  # pragma: no cover - resilience for AI call
             self._logger.warning("AI analysis failed for batch: %s", exc)
             for username in usernames:
@@ -308,6 +327,8 @@ class OpenAIInstagramProfileAnalysisServiceV2(InstagramProfileAnalysisService):
 
 
 __all__ = [
+    "IG_ANALYSIS_MODEL",
+    "IG_ANALYSIS_REASONING",
     "IG_CATEGORY_LABELS",
     "IG_ROLE_LABELS",
     "InstagramProfileAnalysisInput",

@@ -494,8 +494,11 @@ class SqlInstagramScrapePersistenceV2(InstagramScrapePersistence):
                         _get_field_value(user, "media_count", 0) or 0
                     )
                     profile_record.bio_links = bio_links
-                    profile_record.ai_categories = profile_result.ai_categories or []
-                    profile_record.ai_roles = profile_result.ai_roles or []
+                    # Empty labels mean the analysis failed: keep the previous ones.
+                    if profile_result.ai_categories:
+                        profile_record.ai_categories = profile_result.ai_categories
+                    if profile_result.ai_roles:
+                        profile_record.ai_roles = profile_result.ai_roles
                     profile_record.updated_at = now
                     self._session.add(profile_record)
                     self._session.flush()
