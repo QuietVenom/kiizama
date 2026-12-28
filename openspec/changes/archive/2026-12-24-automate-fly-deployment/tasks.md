@@ -25,5 +25,5 @@
 
 ## 5. First release
 
-- [ ] 5.1 Merge to `main`, watch the first deployment, and confirm the new release of both apps and their public addresses.
+- [x] 5.1 Merge to `main`, watch the first deployment, and confirm the new release of both apps and their public addresses.
 - [ ] 5.2 Launch the workflow manually once and confirm that it finishes correctly.
