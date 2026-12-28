@@ -11,6 +11,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
+import { useIsInstalledMobileApp } from "@/components/Installation/AppInstallProvider"
 import {
   billingNoticesQueryOptions,
   billingSummaryQueryOptions,
@@ -69,6 +70,9 @@ const Payments = ({
 }: PaymentsProps = {}) => {
   const { i18n, t } = useTranslation("billing")
   const { showErrorToast } = useCustomToast()
+  // Stripe checkout/portal leave the app's scope; on installed mobile apps
+  // (notably iOS) the return lands outside the app, so keep them web-only.
+  const paymentsWebOnly = useIsInstalledMobileApp()
   const queryClient = useQueryClient()
   const consumedBillingReturnRef = useRef<number | undefined>(undefined)
   const { data, isLoading } = useQuery(billingSummaryQueryOptions)
@@ -137,6 +141,11 @@ const Payments = ({
     language: i18n.resolvedLanguage ?? i18n.language,
     t: (key) => t(key),
   })
+  const showPortalCta =
+    !isManagedAccess &&
+    data?.billing_eligible &&
+    data?.subscription_status &&
+    !["canceled", "incomplete_expired"].includes(data.subscription_status)
   const portalLabel =
     data?.subscription_status === "paused"
       ? t("actions.addPaymentMethod")
@@ -219,7 +228,17 @@ const Payments = ({
             gap={3}
             flexDirection={{ base: "column", sm: "row" }}
           >
-            {showCheckoutCta ? (
+            {paymentsWebOnly && (showCheckoutCta || showPortalCta) ? (
+              <Text
+                role="note"
+                maxW={{ lg: "xs" }}
+                color="ui.secondaryText"
+                fontSize="sm"
+              >
+                {t("messages.webOnlyPayments")}
+              </Text>
+            ) : null}
+            {showCheckoutCta && !paymentsWebOnly ? (
               <Button
                 layerStyle="brandGradientButton"
                 loading={checkoutMutation.isPending}
@@ -228,12 +247,7 @@ const Payments = ({
                 {checkoutLabel}
               </Button>
             ) : null}
-            {!isManagedAccess &&
-            data?.billing_eligible &&
-            data?.subscription_status &&
-            !["canceled", "incomplete_expired"].includes(
-              data.subscription_status,
-            ) ? (
+            {showPortalCta && !paymentsWebOnly ? (
               <Button
                 variant="outline"
                 loading={portalMutation.isPending}

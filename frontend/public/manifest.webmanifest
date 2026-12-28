@@ -3,7 +3,7 @@
   "name": "Kiizama",
   "short_name": "Kiizama",
   "description": "Creator and brand intelligence with Kiizama.",
-  "start_url": "/overview",
+  "start_url": "/overview?source=pwa",
   "scope": "/",
   "display": "standalone",
   "background_color": "#fffdf8",
