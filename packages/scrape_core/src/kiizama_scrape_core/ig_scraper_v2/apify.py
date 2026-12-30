@@ -4,7 +4,6 @@ import logging
 from typing import Any
 
 from apify_client import ApifyClientAsync
-from apify_client.errors import ApifyApiError
 from pydantic import (
     AliasChoices,
     BaseModel,
@@ -14,21 +13,21 @@ from pydantic import (
     field_validator,
 )
 
+from ..apify_runs import (
+    APIFY_MAX_USERNAMES,
+    normalize_usernames,
+    resolve_usernames,
+    run_actor,
+)
 from .metrics import calculate_metrics_from_scrape
 from .schemas import InstagramBatchScrapeRequest, InstagramBatchScrapeResponse
 from .service import NOT_FOUND_ERROR
 
 APIFY_INSTAGRAM_PROFILE_SCRAPER_ACTOR_ID = "apify/instagram-profile-scraper"
-APIFY_MAX_USERNAMES = 10
 # One initial run plus one more with only the usernames it left unresolved.
 APIFY_MAX_RUNS_PER_BATCH = 2
-APIFY_RUN_TIMEOUT_SECONDS = 120
-# Slightly longer than the run, in case Apify never reports a final status.
-APIFY_RUN_WAIT_SECONDS = 150
 APIFY_NOT_FOUND_ITEM_ERROR = "not_found"
 UNRESOLVED_ERROR = "Instagram profile could not be retrieved"
-_APIFY_FINAL_STATUSES = frozenset({"SUCCEEDED", "FAILED", "TIMED-OUT", "ABORTED"})
-_APIFY_TEMPORARY_CLIENT_ERRORS = frozenset({408, 429})
 _APIFY_MEDIA_TYPE_MAP = {
     "Image": 1,
     "Video": 2,
@@ -167,15 +166,6 @@ class ApifyInstagramProfileItem(BaseModel):
         return not self.has_profile_data() and self.error == APIFY_NOT_FOUND_ITEM_ERROR
 
 
-def _is_permanent_error(exc: Exception) -> bool:
-    """Return whether repeating the request would fail for the same reason."""
-    return (
-        isinstance(exc, ApifyApiError)
-        and 400 <= exc.status_code < 500
-        and exc.status_code not in _APIFY_TEMPORARY_CLIENT_ERRORS
-    )
-
-
 class ApifyInstagramProfileScraper:
     """Fetch Instagram profiles from Apify and normalize them to our batch response."""
 
@@ -194,32 +184,11 @@ class ApifyInstagramProfileScraper:
         self.api_token = cleaned_token
         self.actor_id = actor_id.strip() or APIFY_INSTAGRAM_PROFILE_SCRAPER_ACTOR_ID
         self.include_about_section = include_about_section
-        self.usernames = self._normalize_usernames(usernames)
+        self.usernames = normalize_usernames(usernames)
         self.logger = logging.getLogger(
             "kiizama_scrape_core.ig_scraper_v2.ApifyInstagramProfileScraper"
         )
         self._client = ApifyClientAsync(self.api_token)
-
-    @staticmethod
-    def _normalize_usernames(usernames: list[str]) -> list[str]:
-        normalized: list[str] = []
-        seen: set[str] = set()
-
-        for raw_username in usernames:
-            if not isinstance(raw_username, str):
-                continue
-
-            username = raw_username.strip().removeprefix("@").lower()
-            if not username or username in seen:
-                continue
-
-            seen.add(username)
-            normalized.append(username)
-
-            if len(normalized) >= APIFY_MAX_USERNAMES:
-                break
-
-        return normalized
 
     async def run(self) -> dict[str, Any]:
         if not self.usernames:
@@ -234,81 +203,25 @@ class ApifyInstagramProfileScraper:
                 "error": "No usernames provided",
             }
 
-        results: dict[str, dict[str, Any]] = {}
-        pending = self.usernames
-        error = UNRESOLVED_ERROR
+        resolved, error = await resolve_usernames(
+            self.usernames,
+            attempts=[self._fetch_profiles] * APIFY_MAX_RUNS_PER_BATCH,
+            unresolved_error=UNRESOLVED_ERROR,
+            logger=self.logger,
+        )
+        return self._build_response(resolved, unresolved_error=error)
 
-        for run_number in range(1, APIFY_MAX_RUNS_PER_BATCH + 1):
-            if run_number > 1:
-                self.logger.warning(
-                    "Launching a second Apify run for %s unresolved usernames.",
-                    len(pending),
-                )
-            try:
-                items = await self._run_actor(pending)
-            except Exception as exc:
-                self.logger.exception("Apify profile scrape failed: %s", exc)
-                error = str(exc) or UNRESOLVED_ERROR
-                if _is_permanent_error(exc):
-                    break
-            else:
-                error = UNRESOLVED_ERROR
-                results.update(self._resolve_items(items))
-
-            pending = [name for name in self.usernames if name not in results]
-            if not pending:
-                break
-
-        if pending:
-            self.logger.warning(
-                "Apify left %s of %s usernames unresolved.",
-                len(pending),
-                len(self.usernames),
-            )
-        return self._build_response(results, unresolved_error=error)
-
-    async def _run_actor(self, usernames: list[str]) -> list[dict[str, Any]]:
-        """Run the actor once and return the items it produced, even if incomplete."""
-        run = await self._client.actor(self.actor_id).call(
+    async def _fetch_profiles(self, usernames: list[str]) -> dict[str, dict[str, Any]]:
+        items = await run_actor(
+            self._client,
+            actor_id=self.actor_id,
             run_input={
                 "usernames": usernames,
                 "includeAboutSection": self.include_about_section,
             },
-            timeout_secs=APIFY_RUN_TIMEOUT_SECONDS,
-            wait_secs=APIFY_RUN_WAIT_SECONDS,
+            logger=self.logger,
         )
-        if run is None:
-            raise RuntimeError("Actor run failed.")
-
-        status = run.get("status")
-        if status != "SUCCEEDED":
-            self.logger.warning("Apify run ended with status %s.", status)
-        if status not in _APIFY_FINAL_STATUSES:
-            await self._abort_run(run.get("id"))
-
-        dataset_id = run.get("defaultDatasetId")
-        if not dataset_id:
-            raise RuntimeError("Actor run did not return a default dataset id.")
-
-        return self._resolve_dataset_items(
-            await self._client.dataset(dataset_id).list_items()
-        )
-
-    async def _abort_run(self, run_id: str | None) -> None:
-        if not run_id:
-            return
-        try:
-            await self._client.run(run_id).abort()
-        except Exception as exc:
-            self.logger.warning("Could not abort the Apify run: %s", exc)
-
-    @staticmethod
-    def _resolve_dataset_items(list_items_result: Any) -> list[dict[str, Any]]:
-        if isinstance(list_items_result, dict):
-            items = list_items_result.get("items", [])
-        else:
-            items = getattr(list_items_result, "items", [])
-        return [item for item in items if isinstance(item, dict)]
+        return self._resolve_items(items)
 
     def _resolve_items(
         self, dataset_items: list[dict[str, Any]]

@@ -1,15 +1,12 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 import socket
-from contextlib import suppress
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any
 
-from kiizama_core.job_control import JobControlUnavailableError, JobWorkerRuntime
-from kiizama_core.job_control.schemas import QueuedJobMessage
+from kiizama_core.job_control import JobRuntimeHandle, JobWorkerRuntime
 from kiizama_scrape_core.ig_scraper_v2 import (
     ApifyInstagramScraperBackend,
     InstagramScrapeJobExecutionResult,
@@ -41,8 +38,6 @@ from kiizama_scrape_core.ig_scraper_v2.service import (
     build_batch_scrape_summary,
     prepare_scrape_batch_payload,
 )
-from redis.exceptions import RedisError
-from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session
 
 from app.core.config import settings
@@ -57,18 +52,16 @@ from app.features.ig_scraper_jobs.service import (
 from app.features.ig_scraper_v2_runtime import (
     BackendInstagramProfileAnalysisServiceV2,
 )
+from app.features.job_control.job_runner import (
+    BackgroundJobRunner,
+    TerminalJobStatus,
+)
 
 logger = logging.getLogger(__name__)
-
-TerminalJobStatus = Literal["done", "failed"]
 
 
 def _build_worker_id() -> str:
     return f"{settings.IG_SCRAPER_APIFY_WORKER_ID}:{socket.gethostname()}:{os.getpid()}"
-
-
-def _truncate_error(error: str) -> str:
-    return error[:1000]
 
 
 def _build_exhausted_summary(
@@ -94,17 +87,6 @@ def _build_exhausted_summary(
     )
 
 
-def _is_dependency_error(exc: Exception) -> bool:
-    return isinstance(
-        exc,
-        (
-            JobControlUnavailableError,
-            SQLAlchemyError,
-            RedisError,
-        ),
-    )
-
-
 def _coerce_execution_result(result: Any) -> InstagramScrapeJobExecutionResult:
     if isinstance(result, InstagramScrapeJobExecutionResult):
         return result
@@ -112,170 +94,50 @@ def _coerce_execution_result(result: Any) -> InstagramScrapeJobExecutionResult:
     return InstagramScrapeJobExecutionResult(summary=summary, error=error)
 
 
-class ApifyInstagramJobRunner:
+class ApifyInstagramJobRunner(BackgroundJobRunner[InstagramBatchScrapeSummaryResponse]):
     def __init__(self) -> None:
         self._worker_id = _build_worker_id()
         self._repository = get_instagram_apify_job_control_repository()
-        self._runtime = JobWorkerRuntime(
-            repository=self._repository,
-            worker_id=self._worker_id,
-            lease_seconds=settings.IG_SCRAPER_APIFY_LEASE_SECONDS,
-            heartbeat_seconds=settings.IG_SCRAPER_APIFY_HEARTBEAT_SECONDS,
-            poll_seconds=settings.IG_SCRAPER_APIFY_POLL_SECONDS,
-            reclaimed_message_count=1,
-            new_message_count=1,
+        super().__init__(
+            name="Apify Instagram",
+            runtime=JobWorkerRuntime(
+                repository=self._repository,
+                worker_id=self._worker_id,
+                lease_seconds=settings.IG_SCRAPER_APIFY_LEASE_SECONDS,
+                heartbeat_seconds=settings.IG_SCRAPER_APIFY_HEARTBEAT_SECONDS,
+                poll_seconds=settings.IG_SCRAPER_APIFY_POLL_SECONDS,
+                reclaimed_message_count=1,
+                new_message_count=1,
+            ),
+            max_concurrent_jobs=settings.IG_SCRAPER_APIFY_MAX_CONCURRENT_JOBS,
         )
-        self._stop_event = asyncio.Event()
-        self._semaphore = asyncio.Semaphore(
-            settings.IG_SCRAPER_APIFY_MAX_CONCURRENT_JOBS
-        )
-        self._loop_task: asyncio.Task[None] | None = None
-        self._job_tasks: set[asyncio.Task[None]] = set()
-
-    async def start(self) -> None:
-        if self._loop_task is not None:
-            return
-        await self._runtime.ensure_consumer_group()
-        self._loop_task = asyncio.create_task(self._run_loop())
-        await asyncio.sleep(0)
-        if self._loop_task.done():
-            self._loop_task.result()
-        logger.info("Apify Instagram job runner started.")
 
     @property
-    def is_running(self) -> bool:
-        return self._loop_task is not None and not self._loop_task.done()
+    def _poll_seconds(self) -> float:
+        return settings.IG_SCRAPER_APIFY_POLL_SECONDS
 
-    async def stop(self) -> None:
-        self._stop_event.set()
-        if self._loop_task is not None:
-            self._loop_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._loop_task
-        if self._job_tasks:
-            for task in self._job_tasks:
-                task.cancel()
-            await asyncio.gather(*self._job_tasks, return_exceptions=True)
-        logger.info("Apify Instagram job runner stopped.")
+    @property
+    def _max_attempts(self) -> int:
+        return settings.IG_SCRAPER_APIFY_MAX_ATTEMPTS
 
-    async def _run_loop(self) -> None:
-        dependency_backoff_seconds = settings.IG_SCRAPER_APIFY_POLL_SECONDS
-        try:
-            while not self._stop_event.is_set():
-                await self._semaphore.acquire()
-                if self._stop_event.is_set():
-                    self._semaphore.release()
-                    return
+    def _is_internal_job(self, payload: dict[str, Any]) -> bool:
+        return is_internal_recommended_job_payload(payload)
 
-                try:
-                    messages = await self._runtime.poll_messages()
-                except asyncio.CancelledError:
-                    self._semaphore.release()
-                    raise
-                except Exception as exc:
-                    self._semaphore.release()
-                    if _is_dependency_error(exc):
-                        logger.warning(
-                            "Apify job runner waiting on dependencies: %s", exc
-                        )
-                        await asyncio.sleep(dependency_backoff_seconds)
-                        dependency_backoff_seconds = min(
-                            dependency_backoff_seconds * 2,
-                            30.0,
-                        )
-                        continue
-                    logger.exception("Apify job runner failed to poll jobs: %s", exc)
-                    await asyncio.sleep(settings.IG_SCRAPER_APIFY_POLL_SECONDS)
-                    continue
-
-                dependency_backoff_seconds = settings.IG_SCRAPER_APIFY_POLL_SECONDS
-                if not messages:
-                    self._semaphore.release()
-                    continue
-
-                task = asyncio.create_task(self._process_message(messages[0]))
-                self._job_tasks.add(task)
-                task.add_done_callback(self._finalize_job_task)
-        except asyncio.CancelledError:
-            raise
-
-    def _finalize_job_task(self, task: asyncio.Task[None]) -> None:
-        self._job_tasks.discard(task)
-        self._semaphore.release()
-
-    async def _process_message(self, message: QueuedJobMessage) -> None:
-        handle = await self._runtime.start_job(message)
-        if handle is None:
-            return
-
-        ack = False
-        expire_state = False
-        is_internal_job = is_internal_recommended_job_payload(handle.message.payload)
-        try:
-            if handle.attempt > settings.IG_SCRAPER_APIFY_MAX_ATTEMPTS:
-                summary = await self._build_terminal_failure_summary(
-                    handle.message.payload,
-                    error="Max attempts reached before successful completion.",
-                )
-                status: TerminalJobStatus = (
-                    "failed" if summary.counters.failed > 0 else "done"
-                )
-                error = summary.error
-            else:
-                try:
-                    execution_result = _coerce_execution_result(
-                        await self._execute_job_payload(
-                            handle.message.payload,
-                            job_id=handle.job_id,
-                        )
-                    )
-                    summary = execution_result.summary
-                    error = execution_result.error
-                    if not is_internal_job:
-                        await self._enqueue_recommended_jobs(
-                            handle,
-                            execution_result=execution_result,
-                        )
-                    status = "done"
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    logger.exception(
-                        "Apify scrape job %s failed on attempt %s/%s: %s",
-                        handle.job_id,
-                        handle.attempt,
-                        settings.IG_SCRAPER_APIFY_MAX_ATTEMPTS,
-                        exc,
-                    )
-                    if handle.attempt < settings.IG_SCRAPER_APIFY_MAX_ATTEMPTS:
-                        return
-                    error = _truncate_error(str(exc))
-                    summary = await self._build_terminal_failure_summary(
-                        handle.message.payload,
-                        error=error,
-                    )
-                    status = "failed" if summary.counters.failed > 0 else "done"
-
-            if handle.lease_lost.is_set():
-                logger.warning(
-                    "Skipping Apify job finalization for %s because lease was lost.",
-                    handle.job_id,
-                )
-                return
-
-            if is_internal_job:
-                ack = True
-                expire_state = True
-            else:
-                ack = await self._complete_job(
-                    job_id=handle.job_id,
-                    attempt=handle.attempt,
-                    status=status,
-                    summary=summary,
-                    error=error,
-                )
-        finally:
-            await self._runtime.finish_job(handle, ack=ack, expire_state=expire_state)
+    async def _run_job(
+        self, handle: JobRuntimeHandle
+    ) -> tuple[InstagramBatchScrapeSummaryResponse, str | None]:
+        execution_result = _coerce_execution_result(
+            await self._execute_job_payload(
+                handle.message.payload,
+                job_id=handle.job_id,
+            )
+        )
+        if not self._is_internal_job(handle.message.payload):
+            await self._enqueue_recommended_jobs(
+                handle,
+                execution_result=execution_result,
+            )
+        return execution_result.summary, execution_result.error
 
     async def _execute_job_payload(
         self,

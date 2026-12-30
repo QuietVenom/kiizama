@@ -1,25 +1,21 @@
 from __future__ import annotations
 
-import asyncio
-import json
 import logging
-import os
-from collections.abc import Iterable
-from dataclasses import dataclass, field
 from typing import Any
 
 from openai import OpenAI
 from openai.types.responses.response_text_config_param import ResponseTextConfigParam
-from openai.types.shared_params import Reasoning
 
+from ..profile_analysis import (
+    ANALYSIS_MODEL,
+    ANALYSIS_REASONING,
+    OpenAIProfileAnalyzer,
+)
 from .ports import InstagramProfileAnalysisService
-from .schemas import InstagramBatchScrapeResponse, InstagramPostSchema
+from .schemas import InstagramBatchProfileResult, InstagramBatchScrapeResponse
 
-IG_ANALYSIS_MODEL = "gpt-6-luna"
-# The model reasons by default, which is slower and unnecessary for closed labels.
-IG_ANALYSIS_REASONING: Reasoning = {"effort": "none"}
-IG_ANALYSIS_TIMEOUT_SECONDS = 60.0
-IG_ANALYSIS_MAX_RETRIES = 1
+IG_ANALYSIS_MODEL = ANALYSIS_MODEL
+IG_ANALYSIS_REASONING = ANALYSIS_REASONING
 
 IG_CATEGORY_LABELS: tuple[str, ...] = (
     "Lifestyle",
@@ -178,60 +174,15 @@ IG_OPENAI_REQUEST_TEXT: ResponseTextConfigParam = {
 }
 
 
-@dataclass(slots=True)
-class InstagramProfileAnalysisInput:
-    username: str
-    biography: str | None = None
-    follower_count: int | None = None
-    posts: list[InstagramPostSchema] = field(default_factory=list)
-
-
-@dataclass(slots=True)
-class InstagramProfileAnalysisResult:
-    username: str
-    categories: list[str] = field(default_factory=list)
-    roles: list[str] = field(default_factory=list)
-
-
-def _serialize_profile(profile: InstagramProfileAnalysisInput) -> dict[str, Any]:
+def _build_profile_payload(
+    username: str, result: InstagramBatchProfileResult
+) -> dict[str, Any]:
     return {
-        "username": profile.username,
-        "biography": profile.biography,
-        "follower_count": profile.follower_count,
-        "posts": [post.model_dump(exclude_none=True) for post in profile.posts],
+        "username": result.user.username or username,
+        "biography": result.user.biography,
+        "follower_count": result.user.follower_count,
+        "posts": [post.model_dump(exclude_none=True) for post in result.posts],
     }
-
-
-def serialize_profile_analysis_payload(
-    payload: Iterable[InstagramProfileAnalysisInput],
-) -> list[dict[str, Any]]:
-    return [_serialize_profile(profile) for profile in payload]
-
-
-def deserialize_profile_analysis_response(
-    raw: Any,
-) -> list[InstagramProfileAnalysisResult]:
-    results_raw = raw.get("results") if isinstance(raw, dict) else raw
-    if not isinstance(results_raw, list):
-        raise TypeError("Unsupported response type for deserialization")
-    results: list[InstagramProfileAnalysisResult] = []
-    for item in results_raw:
-        if not isinstance(item, dict):
-            continue
-        results.append(
-            InstagramProfileAnalysisResult(
-                username=str(item.get("username", "")),
-                categories=[
-                    str(value)
-                    for value in item.get("categories", [])
-                    if value is not None
-                ],
-                roles=[
-                    str(value) for value in item.get("roles", []) if value is not None
-                ],
-            )
-        )
-    return results
 
 
 class OpenAIInstagramProfileAnalysisServiceV2(InstagramProfileAnalysisService):
@@ -241,88 +192,30 @@ class OpenAIInstagramProfileAnalysisServiceV2(InstagramProfileAnalysisService):
         api_key: str | None = None,
         model: str = IG_ANALYSIS_MODEL,
     ) -> None:
-        self._api_key = api_key
-        self._model = model
-        self._client: OpenAI | None = None
-        self._logger = logging.getLogger(__name__)
-
-    def _get_client(self) -> OpenAI:
-        if self._client is None:
-            api_key = self._api_key or os.getenv("OPENAI_API_KEY")
-            if not api_key:
-                raise ValueError("OPENAI_API_KEY is required for Instagram analysis.")
-            self._client = OpenAI(
-                api_key=api_key,
-                timeout=IG_ANALYSIS_TIMEOUT_SECONDS,
-                max_retries=IG_ANALYSIS_MAX_RETRIES,
-            )
-        return self._client
-
-    def _create_response_text(self, prompt: str) -> str:
-        response = self._get_client().responses.create(
-            model=self._model,
-            input=[
-                {"role": "system", "content": SYSTEM_PROMPT_IG_OPENAI_REQUEST},
-                {"role": "user", "content": prompt},
-            ],
-            text=IG_OPENAI_REQUEST_TEXT,
-            reasoning=IG_ANALYSIS_REASONING,
+        self._analyzer = OpenAIProfileAnalyzer(
+            system_prompt=SYSTEM_PROMPT_IG_OPENAI_REQUEST,
+            text_config=IG_OPENAI_REQUEST_TEXT,
+            api_key=api_key,
+            model=model,
+            client_factory=OpenAI,
+            logger=logging.getLogger(__name__),
         )
-        return response.output_text
 
     async def enrich_scrape_response(
         self,
         response: InstagramBatchScrapeResponse,
     ) -> InstagramBatchScrapeResponse:
-        if response.error or not response.results:
+        if response.error:
             return response
 
-        # The model answers with the username it received, so match on that value.
-        usernames: dict[str, str] = {}
-        inputs: list[InstagramProfileAnalysisInput] = []
-        for username, result in response.results.items():
-            if not result.success:
-                continue
-            input_username = result.user.username or username
-            usernames[username] = input_username.lower()
-            inputs.append(
-                InstagramProfileAnalysisInput(
-                    username=input_username,
-                    biography=result.user.biography,
-                    follower_count=result.user.follower_count,
-                    posts=result.posts,
-                )
-            )
-
-        if not inputs:
-            return response
-
-        try:
-            prompt = json.dumps(
-                serialize_profile_analysis_payload(inputs),
-                ensure_ascii=False,
-            )
-            text = await asyncio.to_thread(self._create_response_text, prompt)
-            raw = json.loads(text)
-            analyses = {
-                analysis.username.lower(): analysis
-                for analysis in deserialize_profile_analysis_response(raw)
-            }
-            for username, input_username in usernames.items():
-                analysis = analyses.get(input_username)
-                if analysis is None:
-                    self._logger.warning("AI analysis omitted one profile.")
-                    response.results[
-                        username
-                    ].ai_error = "AI response missing for this profile"
-                    continue
-                response.results[username].ai_categories = analysis.categories
-                response.results[username].ai_roles = analysis.roles
-        except Exception as exc:  # pragma: no cover - resilience for AI call
-            self._logger.warning("AI analysis failed for batch: %s", exc)
-            for username in usernames:
-                response.results[username].ai_error = str(exc)
-
+        await self._analyzer.analyze(
+            response.results,
+            {
+                username: _build_profile_payload(username, result)
+                for username, result in response.results.items()
+                if result.success
+            },
+        )
         return response
 
 
@@ -331,9 +224,5 @@ __all__ = [
     "IG_ANALYSIS_REASONING",
     "IG_CATEGORY_LABELS",
     "IG_ROLE_LABELS",
-    "InstagramProfileAnalysisInput",
-    "InstagramProfileAnalysisResult",
     "OpenAIInstagramProfileAnalysisServiceV2",
-    "deserialize_profile_analysis_response",
-    "serialize_profile_analysis_payload",
 ]

@@ -12,6 +12,13 @@ from kiizama_scrape_core.ig_scraper_v2.sqlmodels import (
     IgReelsDocument,
     IgScrapeJob,
 )
+from kiizama_scrape_core.tiktok.sqlmodels import (
+    TikTokMetricsRecord,
+    TikTokProfileRecord,
+    TikTokProfileSnapshot,
+    TikTokScrapeJob,
+    TikTokVideosDocument,
+)
 from pydantic import EmailStr
 from sqlalchemy import UniqueConstraint
 from sqlmodel import Field, SQLModel
@@ -405,6 +412,11 @@ __all__ = [
     "PublicLegalDocuments",
     "SubscriptionPlan",
     "SubscriptionPlanFeatureLimit",
+    "TikTokMetricsRecord",
+    "TikTokProfileRecord",
+    "TikTokProfileSnapshot",
+    "TikTokScrapeJob",
+    "TikTokVideosDocument",
     "Token",
     "TokenPayload",
     "UpdatePassword",

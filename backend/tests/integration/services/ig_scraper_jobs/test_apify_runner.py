@@ -228,7 +228,7 @@ def test_apify_runner_run_loop_backs_off_on_dependency_error(monkeypatch) -> Non
             runner._stop_event.set()
 
         cast(Any, runner)._runtime = FailingRuntime()
-        monkeypatch.setattr(runner_module.asyncio, "sleep", fake_sleep)
+        monkeypatch.setattr(asyncio, "sleep", fake_sleep)
 
         # Act
         await runner._run_loop()
