@@ -376,6 +376,9 @@ alembic upgrade head
 
 Migration files live in `backend/app/alembic/versions/`.
 
+To apply a migration to Supabase before a release, follow
+[Database migrations on Supabase](../deployment.md#database-migrations-on-supabase).
+
 ## Docker Compose Override Notes
 
 `docker-compose.override.yml` is intended for local development only.
