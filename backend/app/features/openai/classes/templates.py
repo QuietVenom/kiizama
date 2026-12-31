@@ -20,6 +20,7 @@ class OpenAIRequestTemplate:
     system_prompt: str | None = None
     response_format: dict[str, Any] | None = None
     text: dict[str, Any] | None = None
+    reasoning: dict[str, Any] | None = None
     tools: list[dict[str, Any]] | None = None
     tool_choice: Any = None
     include: list[str] | None = None
@@ -33,6 +34,7 @@ class OpenAIRequestTemplate:
             "system_prompt": self.system_prompt,
             "response_format": self.response_format,
             "text": self.text,
+            "reasoning": self.reasoning,
             "tools": self.tools,
             "tool_choice": self.tool_choice,
             "include": self.include,

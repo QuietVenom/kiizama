@@ -14,7 +14,7 @@ test("installation_launch_without_session_uses_existing_login_return_flow", asyn
   const response = await request.get("/manifest.webmanifest")
   const manifest = await response.json()
   await page.goto(manifest.start_url)
-  await expect(page).toHaveURL(/\/login\?redirect=%2Foverview$/)
+  await expect(page).toHaveURL(/\/login\?redirect=%2Foverview%3Fsource%3Dpwa$/)
   await expect(page.locator('link[rel="manifest"]')).toHaveAttribute(
     "href",
     "/manifest.webmanifest",
@@ -51,7 +51,7 @@ test("installation_metadata_and_assets_are_shared_across_application_routes", as
   const manifest = await response.json()
   expect(manifest).toMatchObject({
     id: "/",
-    start_url: "/overview",
+    start_url: "/overview?source=pwa",
     scope: "/",
     display: "standalone",
   })

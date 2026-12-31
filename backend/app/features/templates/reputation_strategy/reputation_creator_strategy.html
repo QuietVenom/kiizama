@@ -396,7 +396,9 @@
 	                <tr>
 	                  <td>{{ key }}</td>
 	                  <td>
-                    {% if value is sameas true %}
+                    {% if value is none %}
+                      NA
+                    {% elif value is sameas true %}
                       Yes
                     {% elif value is sameas false %}
                       No

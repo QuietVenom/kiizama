@@ -14,3 +14,8 @@
 ## Datos demográficos
 
 - [ ] Explorar datos demográficos aproximados de la audiencia. Definir fuentes, método y límites de precisión antes de mostrarlos como estimaciones.
+
+## Login con código (OTP)
+
+- [ ] Permitir iniciar sesión con un código de 6 dígitos enviado por correo, que el usuario escribe dentro de la app, junto al login actual con correo y contraseña. Usar código y no *magic link*: en iOS la liga del correo se abre en Safari y no en la app instalada, así que la sesión no llega a la app.
+- [ ] Guardar en Redis solo el hash del código, con expiración corta, un solo uso y máximo de intentos. Limitar solicitudes por correo e IP con `rate_limit`, y responder igual exista o no la cuenta.

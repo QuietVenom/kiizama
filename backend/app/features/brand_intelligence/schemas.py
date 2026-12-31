@@ -72,13 +72,14 @@ class CostAnalysis(BaseModel):
 class InfluencerMetricsSummary(BaseModel):
     total_posts: int = 0
     total_comments: int = 0
-    total_likes: int = 0
-    avg_engagement_rate: float = 0.0
+    # None when the creator hides the likes of every analyzed post.
+    total_likes: int | None = 0
+    avg_engagement_rate: float | None = 0.0
     hashtags_per_post: float = 0.0
     mentions_per_post: float = 0.0
     total_reels: int = 0
     total_plays: int = 0
-    overall_post_engagement_rate: float = 0.0
+    overall_post_engagement_rate: float | None = 0.0
     reel_engagement_rate_on_plays: float = 0.0
     reels_metrics_status: Literal["available", "unavailable"] = "unavailable"
 

@@ -16,9 +16,22 @@ type InstallResult = "idle" | "accepted" | "dismissed" | "unavailable"
 type InstallState = {
   canInstall: boolean
   installed: boolean
+  /** Phone/tablet-class device (touch-first), independent of display mode. */
+  mobile: boolean
   prompting: boolean
   result: InstallResult
   requestInstall: () => Promise<void>
+}
+
+type NavigatorWithUAData = Navigator & { userAgentData?: { mobile?: boolean } }
+
+const COARSE_POINTER_QUERY = "(pointer: coarse)"
+
+function detectMobile(coarsePointer: MediaQueryList) {
+  return (
+    (navigator as NavigatorWithUAData).userAgentData?.mobile ??
+    coarsePointer.matches
+  )
 }
 
 const AppInstallContext = createContext<InstallState | null>(null)
@@ -28,11 +41,14 @@ export function AppInstallProvider({ children }: { children: ReactNode }) {
   const busy = useRef(false)
   const [canInstall, setCanInstall] = useState(false)
   const [installed, setInstalled] = useState(false)
+  const [mobile, setMobile] = useState(false)
   const [prompting, setPrompting] = useState(false)
   const [result, setResult] = useState<InstallResult>("idle")
 
   useEffect(() => {
     const displayMode = window.matchMedia("(display-mode: standalone)")
+    const coarsePointer = window.matchMedia(COARSE_POINTER_QUERY)
+    const syncMobile = () => setMobile(detectMobile(coarsePointer))
     const syncDisplayMode = () => {
       const standalone =
         displayMode.matches ||
@@ -58,11 +74,14 @@ export function AppInstallProvider({ children }: { children: ReactNode }) {
       setResult("idle")
     }
     syncDisplayMode()
+    syncMobile()
     displayMode.addEventListener("change", syncDisplayMode)
+    coarsePointer.addEventListener("change", syncMobile)
     window.addEventListener("beforeinstallprompt", onPrompt)
     window.addEventListener("appinstalled", onInstalled)
     return () => {
       displayMode.removeEventListener("change", syncDisplayMode)
+      coarsePointer.removeEventListener("change", syncMobile)
       window.removeEventListener("beforeinstallprompt", onPrompt)
       window.removeEventListener("appinstalled", onInstalled)
     }
@@ -89,11 +108,28 @@ export function AppInstallProvider({ children }: { children: ReactNode }) {
 
   return (
     <AppInstallContext.Provider
-      value={{ canInstall, installed, prompting, result, requestInstall }}
+      value={{
+        canInstall,
+        installed,
+        mobile,
+        prompting,
+        result,
+        requestInstall,
+      }}
     >
       {children}
     </AppInstallContext.Provider>
   )
+}
+
+/**
+ * True when running as an installed app on a phone/tablet. External,
+ * out-of-scope flows (e.g. Stripe checkout) are unreliable there because iOS
+ * opens them in a separate Safari context that does not share app storage.
+ */
+export function useIsInstalledMobileApp() {
+  const { installed, mobile } = useAppInstall()
+  return installed && mobile
 }
 
 export function useAppInstall() {

@@ -18,7 +18,8 @@
   },
   "messages": {
     "pendingAmbassadorActivation": "Ambassador access is scheduled to activate at the end of the current billing period.",
-    "accessRevokedReason": "Access revoked reason"
+    "accessRevokedReason": "Access revoked reason",
+    "webOnlyPayments": "To start or manage your plan, open Kiizama in your web browser. Payments aren't available in the installed app for now."
   },
   "notices": {
     "title": "Billing notices"

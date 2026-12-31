@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react"
+import { screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, test, vi } from "vitest"
 
@@ -154,6 +154,84 @@ describe("creator snapshot detail dialog", () => {
     ).toBeVisible()
     expect(screen.queryByText(/^Posts \(/)).not.toBeInTheDocument()
     expect(screen.queryByText(/^Reels \(/)).not.toBeInTheDocument()
+  })
+
+  const renderPosts = (
+    likes: Array<number | null>,
+    postMetrics: { avg_likes: number; total_likes: number },
+  ) => {
+    const base = createSnapshot()
+    renderWithProviders(
+      <CreatorSnapshotDetailDialog
+        onOpenChange={vi.fn()}
+        snapshot={createSnapshot({
+          metrics: {
+            ...base.metrics!,
+            post_metrics: { ...base.metrics!.post_metrics, ...postMetrics },
+          },
+          posts: [
+            {
+              ...base.posts![0],
+              posts: likes.map((like_count, index) => ({
+                caption_text: `Caption ${index}`,
+                code: `POST${index}`,
+                comment_count: 10,
+                like_count,
+                media_type: 1,
+              })),
+            },
+          ],
+          reels: [],
+        })}
+      />,
+    )
+  }
+
+  const getTileValue = (label: string) =>
+    screen.getByText(label).nextElementSibling?.textContent
+
+  const getPostCells = (index: number) =>
+    within(screen.getByText(`Caption ${index}`).closest("tr")!)
+      .getAllByRole("cell")
+      .slice(1, 5)
+      .map((cell) => cell.textContent)
+
+  test.each([null, -1])(
+    "creator_snapshot_detail_dialog_all_likes_hidden_as_%s_render_not_available",
+    (hidden) => {
+      // Arrange / Act
+      renderPosts([hidden, hidden], { avg_likes: -1, total_likes: -2 })
+
+      // Assert
+      expect(getTileValue("Likes totales de posts")).toBe("N/D")
+      expect(getTileValue("Likes promedio por post")).toBe("N/D")
+      expect(getTileValue("ER general de posts")).toBe("N/D")
+      expect(getTileValue("ER promedio por post")).toBe("N/D")
+      expect(getTileValue("Comentarios totales de posts")).toBe("20")
+      expect(getPostCells(0)).toEqual(["N/D", "10", "N/D", "N/D"])
+    },
+  )
+
+  test("creator_snapshot_detail_dialog_some_likes_hidden_keep_visible_metrics", () => {
+    // Arrange / Act
+    renderPosts([115, null, 0], { avg_likes: 57.5, total_likes: 115 })
+
+    // Assert
+    expect(getTileValue("Likes totales de posts")).toBe("115")
+    expect(getPostCells(0)).toEqual(["115", "10", "125", "1%"])
+    expect(getPostCells(1)).toEqual(["N/D", "10", "N/D", "N/D"])
+    expect(getPostCells(2)[0]).toBe("0")
+  })
+
+  test("creator_snapshot_detail_dialog_old_negative_likes_do_not_affect_totals", () => {
+    // Arrange / Act: aggregates as they were stored, counting the -1.
+    renderPosts([115, -1], { avg_likes: 57, total_likes: 114 })
+
+    // Assert
+    expect(getTileValue("Likes totales de posts")).toBe("115")
+    expect(getTileValue("Likes promedio por post")).toBe("115")
+    expect(getTileValue("ER general de posts")).toBe("1%")
+    expect(getTileValue("ER promedio por post")).toBe("1%")
   })
 
   test("creator_snapshot_detail_dialog_close_button_notifies_parent", async () => {

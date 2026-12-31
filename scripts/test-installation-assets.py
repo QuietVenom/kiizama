@@ -12,7 +12,7 @@ with urlopen(origin + "/manifest.webmanifest") as response:
     assert response.headers.get_content_type() == "application/manifest+json"
     assert "no-cache" in response.headers.get("Cache-Control", "")
     manifest = json.load(response)
-assert manifest["start_url"] == "/overview"
+assert manifest["start_url"] == "/overview?source=pwa"
 assert manifest["scope"] == "/"
 assert manifest["display"] == "standalone"
 for icon in manifest["icons"] + [

@@ -15,4 +15,5 @@ __pycache__/
 .ruff_cache/
 .cache/
 /local_data/
+/brag-output*/
 .DS_Store

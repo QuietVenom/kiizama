@@ -18,7 +18,8 @@
   },
   "messages": {
     "pendingAmbassadorActivation": "El acceso de ambassador está programado para activarse al final del periodo de facturación actual.",
-    "accessRevokedReason": "Motivo de acceso revocado"
+    "accessRevokedReason": "Motivo de acceso revocado",
+    "webOnlyPayments": "Para iniciar o administrar tu plan, entra a Kiizama desde el navegador web. Por ahora los pagos no están disponibles en la app instalada."
   },
   "notices": {
     "title": "Avisos de facturación"

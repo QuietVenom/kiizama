@@ -46,13 +46,16 @@ test("bootstrap metadata is shared and idempotent", () => {
 test("manifest launches the protected application on the same origin, not the marketing root", () => {
   expect(manifest).toMatchObject({
     id: "/",
-    start_url: "/overview",
+    start_url: "/overview?source=pwa",
     scope: "/",
     display: "standalone",
     prefer_related_applications: false,
   })
   const origin = new URL("https://app.kiizama.com")
-  expect(new URL(manifest.start_url, origin).origin).toBe(origin.origin)
+  const startUrl = new URL(manifest.start_url, origin)
+  expect(startUrl.origin).toBe(origin.origin)
+  expect(startUrl.pathname).toBe("/overview")
+  expect(startUrl.searchParams.get("source")).toBe("pwa")
 })
 test("declared icons exist as PNGs with their real advertised dimensions", () => {
   expect(manifest.icons).toEqual(

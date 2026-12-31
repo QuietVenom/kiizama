@@ -108,8 +108,27 @@ const createBillingSummary = (
   ...overrides,
 })
 
+const mockMediaQueries = (matching: string[] = []) => {
+  vi.mocked(window.matchMedia).mockImplementation((query: string) => ({
+    matches: matching.includes(query),
+    media: query,
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }))
+}
+
+const STANDALONE = "(display-mode: standalone)"
+const COARSE_POINTER = "(pointer: coarse)"
+const WEB_ONLY_NOTICE =
+  "Para iniciar o administrar tu plan, entra a Kiizama desde el navegador web. Por ahora los pagos no están disponibles en la app instalada."
+
 describe("payments settings", () => {
   beforeEach(() => {
+    mockMediaQueries()
     billingApi.createCheckoutSession.mockReset()
     billingApi.createPortalSession.mockReset()
     billingApi.readBillingMe.mockReset()
@@ -300,5 +319,79 @@ describe("payments settings", () => {
     expect(screen.getByText("Upcoming invoice")).toBeVisible()
     expect(screen.getByText("No leído")).toBeVisible()
     expect(screen.getByText("Your invoice will be charged soon.")).toBeVisible()
+  })
+
+  test("payments_installed_mobile_app_hides_checkout_and_shows_web_only_notice", async () => {
+    // Arrange
+    mockMediaQueries([STANDALONE, COARSE_POINTER])
+    billingApi.readBillingMe.mockResolvedValue(createBillingSummary())
+
+    // Act
+    renderWithProviders(<Payments />)
+
+    // Assert
+    expect(await screen.findByText(WEB_ONLY_NOTICE)).toBeVisible()
+    expect(
+      screen.queryByRole("button", { name: "Iniciar prueba" }),
+    ).not.toBeInTheDocument()
+    expect(billingApi.createCheckoutSession).not.toHaveBeenCalled()
+  })
+
+  test("payments_installed_mobile_app_hides_portal_cta", async () => {
+    // Arrange
+    mockMediaQueries([STANDALONE, COARSE_POINTER])
+    billingApi.readBillingMe.mockResolvedValue(
+      createBillingSummary({
+        plan_status: "base",
+        subscription_status: "active",
+      }),
+    )
+
+    // Act
+    renderWithProviders(<Payments />)
+
+    // Assert
+    expect(await screen.findByText(WEB_ONLY_NOTICE)).toBeVisible()
+    expect(
+      screen.queryByRole("button", { name: "Administrar pagos" }),
+    ).not.toBeInTheDocument()
+  })
+
+  test.each([
+    ["installed desktop app", [STANDALONE]],
+    ["mobile browser tab", [COARSE_POINTER]],
+  ])("payments_%s_keeps_checkout_cta", async (_label, matching) => {
+    // Arrange
+    mockMediaQueries(matching)
+    billingApi.readBillingMe.mockResolvedValue(createBillingSummary())
+
+    // Act
+    renderWithProviders(<Payments />)
+
+    // Assert
+    expect(
+      await screen.findByRole("button", { name: "Iniciar prueba" }),
+    ).toBeVisible()
+    expect(screen.queryByText(WEB_ONLY_NOTICE)).not.toBeInTheDocument()
+  })
+
+  test("payments_managed_access_on_installed_mobile_app_shows_no_web_only_notice", async () => {
+    // Arrange
+    mockMediaQueries([STANDALONE, COARSE_POINTER])
+    billingApi.readBillingMe.mockResolvedValue(
+      createBillingSummary({
+        access_profile: "ambassador",
+        managed_access_source: "admin",
+        plan_status: "base",
+        subscription_status: "active",
+      }),
+    )
+
+    // Act
+    renderWithProviders(<Payments />)
+
+    // Assert
+    expect(await screen.findByText("Admin")).toBeVisible()
+    expect(screen.queryByText(WEB_ONLY_NOTICE)).not.toBeInTheDocument()
   })
 })

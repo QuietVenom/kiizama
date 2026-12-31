@@ -2,6 +2,8 @@ import asyncio
 import json
 from typing import Any, cast
 
+import pytest
+
 from app.features.brand_intelligence.services.service_profiles import (
     build_creator_profile_summary,
     build_influencer_profiles_directory,
@@ -179,6 +181,52 @@ def test_build_creator_profile_summary_marks_reels_available_with_docs() -> None
     )
 
     assert summary["current_metrics"]["reels_metrics_status"] == "available"
+
+
+LIKE_METRICS = ("total_likes", "avg_engagement_rate", "overall_post_engagement_rate")
+
+
+def _strategy_metrics_sent_to_ai(
+    likes: list[int | None],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return the campaign and creator metrics of a profile with these likes."""
+    snapshot = _snapshot(username="creator_one", reels_available=False)
+    snapshot["posts"] = [
+        {"posts": [{"like_count": count, "comment_count": 4} for count in likes]}
+    ]
+    directory, _ = build_influencer_profiles_directory(
+        ["creator_one"], profiles=[], snapshots=[snapshot]
+    )
+    summary = build_creator_profile_summary(
+        "creator_one", profiles=[], snapshots=[snapshot]
+    )
+    campaign = serialize_reputation_strategy_payload(
+        _reputation_payload() | {"influencer_profiles_directory": directory}
+    )
+    creator = serialize_creator_strategy_payload(
+        _creator_payload() | {"current_metrics": summary["current_metrics"]}
+    )
+    return campaign["profiles_list"][0]["metrics"], creator["current_metrics"]
+
+
+@pytest.mark.parametrize("hidden", [None, -1])
+def test_strategies_send_null_like_metrics_when_all_likes_are_hidden(
+    hidden: int | None,
+) -> None:
+    campaign, creator = _strategy_metrics_sent_to_ai([hidden, hidden])
+
+    for metrics in (campaign, creator):
+        assert [metrics[key] for key in LIKE_METRICS] == [None, None, None]
+        assert metrics["hashtags_per_post"] == 1.5
+    assert campaign["total_comments"] == 48
+
+
+@pytest.mark.parametrize("likes", [[360, None], [0, 0], []])
+def test_strategies_keep_like_metrics_when_any_like_is_visible_or_without_posts(
+    likes: list[int | None],
+) -> None:
+    for metrics in _strategy_metrics_sent_to_ai(likes):
+        assert [metrics[key] for key in LIKE_METRICS] == [360, 0.12, 0.13]
 
 
 def test_serialize_reputation_strategy_payload_infers_language_and_preserves_status() -> (
@@ -884,7 +932,8 @@ def test_execute_strategy_template_dispatches_service_and_parses_output() -> Non
 
 def test_reputation_prompts_and_models_use_gpt54_contracts() -> None:
     assert DEFAULT_MODEL == "gpt-5.4-mini"
-    assert IG_OPENAI_REQUEST.model == "gpt-5.4-nano-2026-03-17"
+    assert IG_OPENAI_REQUEST.model == "gpt-6-luna"
+    assert IG_OPENAI_REQUEST.to_function_kwargs()["reasoning"] == {"effort": "none"}
     assert REPUTATION_OPENAI_REQUEST.model == "gpt-5.4-2026-03-05"
     assert CREATOR_OPENAI_REQUEST.model == "gpt-5.4-2026-03-05"
 
@@ -895,4 +944,5 @@ def test_reputation_prompts_and_models_use_gpt54_contracts() -> None:
         assert "response_language" in prompt
         assert '["es", "en", "pt-BR"]' in prompt
         assert "reels_metrics_status" in prompt
+        assert "these metrics are unavailable, not zero" in prompt
         assert "post-based metrics as the primary evidence base" in prompt

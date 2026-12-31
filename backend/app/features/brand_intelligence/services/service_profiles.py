@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
+from kiizama_scrape_core.ig_scraper_v2.metrics import get_visible_like_count
+
 from ..schemas import InfluencerMetricsSummary, InfluencerProfileDirectoryItem
 from .service_utils import (
     coerce_mapping,
@@ -39,6 +41,7 @@ def build_influencer_profiles_directory(
         post_metrics = coerce_mapping(metrics_data.get("post_metrics"))
         reel_metrics = coerce_mapping(metrics_data.get("reel_metrics"))
         reels_metrics_status = _derive_reels_metrics_status(snapshot_data)
+        likes_available = not _hides_all_likes(snapshot_data)
 
         merged_profile = dict(snapshot_profile_data)
         merged_profile.update(profile_data)
@@ -59,17 +62,23 @@ def build_influencer_profiles_directory(
                 metrics=InfluencerMetricsSummary(
                     total_posts=safe_int(post_metrics.get("total_posts")),
                     total_comments=safe_int(post_metrics.get("total_comments")),
-                    total_likes=safe_int(post_metrics.get("total_likes")),
+                    total_likes=safe_int(post_metrics.get("total_likes"))
+                    if likes_available
+                    else None,
                     avg_engagement_rate=safe_float(
                         post_metrics.get("avg_engagement_rate")
-                    ),
+                    )
+                    if likes_available
+                    else None,
                     hashtags_per_post=safe_float(post_metrics.get("hashtags_per_post")),
                     mentions_per_post=safe_float(post_metrics.get("mentions_per_post")),
                     total_reels=safe_int(reel_metrics.get("total_reels")),
                     total_plays=safe_int(reel_metrics.get("total_plays")),
                     overall_post_engagement_rate=safe_float(
                         metrics_data.get("overall_post_engagement_rate")
-                    ),
+                    )
+                    if likes_available
+                    else None,
                     reel_engagement_rate_on_plays=safe_float(
                         metrics_data.get("reel_engagement_rate_on_plays")
                     ),
@@ -120,6 +129,7 @@ def build_creator_profile_summary(
         post_metrics=post_metrics,
         reel_metrics=reel_metrics,
         reels_metrics_status=_derive_reels_metrics_status(snapshot_data),
+        likes_available=not _hides_all_likes(snapshot_data),
     )
 
     missing_creator = not merged_profile and not metrics_data
@@ -149,6 +159,7 @@ def build_creator_metrics_snapshot(
     post_metrics: Mapping[str, Any],
     reel_metrics: Mapping[str, Any],
     reels_metrics_status: Literal["available", "unavailable"],
+    likes_available: bool,
 ) -> dict[str, Any]:
     return {
         "creator_full_name": creator_full_name,
@@ -158,20 +169,36 @@ def build_creator_metrics_snapshot(
         "creator_follower_count": creator_follower_count,
         "creator_ai_categories": creator_ai_categories,
         "creator_ai_roles": creator_ai_roles,
-        "total_likes": safe_int(post_metrics.get("total_likes")),
-        "avg_engagement_rate": safe_float(post_metrics.get("avg_engagement_rate")),
+        "total_likes": safe_int(post_metrics.get("total_likes"))
+        if likes_available
+        else None,
+        "avg_engagement_rate": safe_float(post_metrics.get("avg_engagement_rate"))
+        if likes_available
+        else None,
         "hashtags_per_post": safe_float(post_metrics.get("hashtags_per_post")),
         "mentions_per_post": safe_float(post_metrics.get("mentions_per_post")),
         "total_reels": safe_int(reel_metrics.get("total_reels")),
         "total_plays": safe_int(reel_metrics.get("total_plays")),
         "overall_post_engagement_rate": safe_float(
             metrics_data.get("overall_post_engagement_rate")
-        ),
+        )
+        if likes_available
+        else None,
         "reel_engagement_rate_on_plays": safe_float(
             metrics_data.get("reel_engagement_rate_on_plays")
         ),
         "reels_metrics_status": reels_metrics_status,
     }
+
+
+def _hides_all_likes(snapshot_data: Mapping[str, Any]) -> bool:
+    """Whether the snapshot has posts and none of them shows its likes."""
+    posts = [
+        post
+        for document in snapshot_data.get("posts") or []
+        for post in coerce_mapping(document).get("posts") or []
+    ]
+    return bool(posts) and all(get_visible_like_count(post) is None for post in posts)
 
 
 def _derive_reels_metrics_status(

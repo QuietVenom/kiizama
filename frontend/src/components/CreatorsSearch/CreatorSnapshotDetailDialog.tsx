@@ -159,6 +159,10 @@ const flattenReels = (
     })),
   )
 
+// Accounts can hide their likes; older snapshots stored them as -1.
+const getVisibleLikes = (likeCount?: number | null) =>
+  typeof likeCount === "number" && likeCount >= 0 ? likeCount : null
+
 const getEngagement = (
   likeCount?: number | null,
   commentCount?: number | null,
@@ -309,6 +313,48 @@ const MetricsGroupBox = ({
   </Box>
 )
 
+const getVisibleLikesMetrics = (
+  metrics: ProfileSnapshotExpanded["metrics"],
+  posts: Array<{ comment_count?: number | null; like_count?: number | null }>,
+  followerCount?: number | null,
+) => {
+  const visiblePosts = posts.filter(
+    ({ like_count }) => getVisibleLikes(like_count) !== null,
+  )
+  if (!metrics || visiblePosts.length === 0) return null
+
+  // Snapshots saved with -1 have aggregates that counted the hidden posts.
+  if (posts.some(({ like_count }) => (like_count ?? 0) < 0)) {
+    const totalLikes = visiblePosts.reduce(
+      (total, { like_count }) => total + (like_count ?? 0),
+      0,
+    )
+    const totalEngagement = visiblePosts.reduce(
+      (total, { comment_count }) => total + (comment_count ?? 0),
+      totalLikes,
+    )
+    const overallEngagementRate = followerCount
+      ? totalEngagement / followerCount
+      : null
+    return {
+      avgEngagementRate:
+        overallEngagementRate === null
+          ? null
+          : overallEngagementRate / visiblePosts.length,
+      avgLikes: totalLikes / visiblePosts.length,
+      overallEngagementRate,
+      totalLikes,
+    }
+  }
+
+  return {
+    avgEngagementRate: metrics.post_metrics.avg_engagement_rate,
+    avgLikes: metrics.post_metrics.avg_likes,
+    overallEngagementRate: metrics.overall_post_engagement_rate,
+    totalLikes: metrics.post_metrics.total_likes,
+  }
+}
+
 const CreatorSnapshotDetailDialog = ({
   errorMessage = null,
   loading = false,
@@ -329,6 +375,11 @@ const CreatorSnapshotDetailDialog = ({
   const latestReelsUpdatedAt = getLatestUpdatedAt(reelsDocuments)
   const hasPostItems = postItems.length > 0
   const hasReelItems = reelItems.length > 0
+  const visibleLikesMetrics = getVisibleLikesMetrics(
+    snapshot?.metrics,
+    postItems.map(({ item }) => item),
+    profile?.follower_count,
+  )
   const initialFocusRef = useRef<HTMLDivElement | null>(null)
   const profileUrl = profile?.username
     ? `https://www.instagram.com/${profile.username}/`
@@ -738,7 +789,7 @@ const CreatorSnapshotDetailDialog = ({
                           )}
                           value={
                             formatPercent(
-                              snapshot.metrics.overall_post_engagement_rate,
+                              visibleLikesMetrics?.overallEngagementRate,
                               language,
                             ) ?? t("creatorsSearch:detail.notAvailable")
                           }
@@ -749,7 +800,7 @@ const CreatorSnapshotDetailDialog = ({
                           )}
                           value={
                             formatMetricNumber(
-                              snapshot.metrics.post_metrics.total_likes,
+                              visibleLikesMetrics?.totalLikes,
                               language,
                             ) ?? t("creatorsSearch:detail.notAvailable")
                           }
@@ -771,7 +822,7 @@ const CreatorSnapshotDetailDialog = ({
                           )}
                           value={
                             formatMetricNumber(
-                              snapshot.metrics.post_metrics.avg_likes,
+                              visibleLikesMetrics?.avgLikes,
                               language,
                             ) ?? t("creatorsSearch:detail.notAvailable")
                           }
@@ -793,7 +844,7 @@ const CreatorSnapshotDetailDialog = ({
                           )}
                           value={
                             formatPercent(
-                              snapshot.metrics.post_metrics.avg_engagement_rate,
+                              visibleLikesMetrics?.avgEngagementRate,
                               language,
                             ) ?? t("creatorsSearch:detail.notAvailable")
                           }
@@ -933,11 +984,13 @@ const CreatorSnapshotDetailDialog = ({
                       </Table.Header>
                       <Table.Body>
                         {postItems.map(({ item, updatedAt }, index) => {
-                          const engagement = getEngagement(
-                            item.like_count,
-                            item.comment_count,
-                          )
+                          const likes = getVisibleLikes(item.like_count)
+                          const engagement =
+                            likes === null
+                              ? null
+                              : getEngagement(likes, item.comment_count)
                           const postEr =
+                            engagement !== null &&
                             typeof profile?.follower_count === "number" &&
                             profile.follower_count > 0
                               ? engagement / profile.follower_count
@@ -1012,10 +1065,8 @@ const CreatorSnapshotDetailDialog = ({
                                 </Flex>
                               </Table.Cell>
                               <Table.Cell>
-                                {formatMetricNumber(
-                                  item.like_count ?? 0,
-                                  language,
-                                ) ?? "0"}
+                                {formatMetricNumber(likes, language) ??
+                                  t("creatorsSearch:detail.notAvailable")}
                               </Table.Cell>
                               <Table.Cell>
                                 {formatMetricNumber(
@@ -1025,7 +1076,7 @@ const CreatorSnapshotDetailDialog = ({
                               </Table.Cell>
                               <Table.Cell>
                                 {formatMetricNumber(engagement, language) ??
-                                  "0"}
+                                  t("creatorsSearch:detail.notAvailable")}
                               </Table.Cell>
                               <Table.Cell>
                                 {formatPercent(postEr, language) ??
